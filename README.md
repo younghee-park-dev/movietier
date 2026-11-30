@@ -47,6 +47,7 @@ the Supabase backend and the legal and consent flows needed for store release.
 | Area | Technology |
 | --- | --- |
 | Framework | Flutter, Dart 3 |
+| State management | Riverpod (migrating screen by screen) |
 | Local database | Isar |
 | Backend | Supabase (Auth, PostgreSQL, Realtime, Edge Functions) |
 | Edge Functions | TypeScript (Deno) |
@@ -66,8 +67,11 @@ flowchart LR
     UI --> TMDB[TMDB API]
     Local <-->|incremental sync| Supabase[(Supabase PostgreSQL)]
     UI <-->|OAuth| Auth[Supabase Auth<br/>Kakao · Google · Apple]
+    UI <--> Riverpod[Riverpod providers]
+    Riverpod --> Local
+    Riverpod --> TMDB
     Supabase --> Realtime[Realtime<br/>private force-logout channel]
-    Supabase --> Edge[Edge Function<br/>account cleanup]
+    Supabase --> Cron[pg_cron<br/>scheduled cleanup]
 ```
 
 ---
@@ -78,6 +82,9 @@ flowchart LR
 - Every change is saved to the local Isar database first, so the app works without a network.
 - Changed records are marked as "dirty" and only those are uploaded when the connection returns.
 - Deletes use tombstones (a deleted flag and timestamp) so removed movies do not reappear after the next sync.
+- Local edits that are not uploaded yet always win: an edit made while a sync is running is never overwritten
+  by the upload result or by server data, and a sync requested during a sync runs again right after it.
+  These conflict rules are pure functions covered by unit tests.
 
 **2. Single active session across devices**
 - When a user signs in on a new device, the other device is signed out in real time
@@ -97,22 +104,41 @@ flowchart LR
 **4. Store-ready legal and consent flow**
 - Terms and privacy policy are loaded from Supabase first, then from a local cache,
   then from bundled assets if the network is slow or offline.
-- New users must accept the terms after signing in. A Supabase Edge Function removes
-  accounts that never accepted them.
+- New users must accept the terms after signing in. Accounts that never accepted them are removed
+  by a scheduled database job (pg_cron).
 
 **5. Database security with RLS**
 - Row Level Security is enabled on every table, and policies limit each user to their own rows (`auth.uid()`).
-- Cleanup functions that delete data run only on the server: execute permission is revoked from app users
-  and granted only to the service role used by the Edge Function.
+- Cleanup functions that delete data run only on the server (scheduled pg_cron jobs): execute permission is
+  revoked from app users. The cleanup Edge Function only runs with a secret header.
+- Database functions pin their `search_path`, following Supabase security advisors.
 - The database schema, triggers and RLS policies are version-controlled as SQL migration files.
 
-**6. Automated tests and CI**
-- Unit tests cover core logic: splitting tier lists into export pages (tier and rank order, page overflow),
-  badge rules at their boundaries, and random nickname generation.
+**6. State management with Riverpod (incremental migration)**
+- Shared data moves from global variables and manual reloads into Riverpod providers, one screen at a time.
+- The watchlist watches the local database (Isar `watch` → `StreamProvider`), so it updates automatically
+  when a movie is added or removed anywhere in the app.
+- The home movie list (filters, pagination, loading and error states) lives in a `Notifier`.
+  The API is injected, so the logic is unit tested with a fake, including a 3-second retry cooldown
+  and ignoring late responses when the user switches filters quickly.
+- Rule of thumb: shared data → providers, screen-only UI state (expanded, dragging, selected chip) → `setState`.
+
+**7. Fast and smooth startup**
+- Measured each startup step with timing logs, then removed a network wait (~1.2s) that blocked the first frame
+  and a leftover 1.5s artificial delay.
+- The native splash (dark purple + app icon) stays with `preserve`/`remove` for at least 1s,
+  so there is no white flash or second loading screen.
+- The first page of the home list is prefetched during the splash. If it is not ready at 1s,
+  the splash waits up to 2s; after that the home screen shows a skeleton instead of a long splash.
+- Loading states use skeletons and fade-in posters instead of spinners, and the grid loads smaller (w342) posters.
+
+**8. Automated tests and CI**
+- 58 unit and widget tests: export page splitting, badge boundaries, nickname generation, tier ranking
+  (delete and undo), server data mapping, sync conflict rules, providers, splash timing and skeleton widgets.
 - GitHub Actions runs `flutter analyze` and `flutter test` on every push, with dummy environment values only.
 - Work is done on short-lived branches and merged into `main` through pull requests after the checks pass.
 
-**7. Secret management**
+**9. Secret management**
 - API keys (Supabase and TMDB) are kept out of the repository using environment variables with obfuscation (envied).
 
 ---
@@ -124,6 +150,7 @@ flowchart LR
 - Designed the Supabase database, authentication and realtime session logic
 - Wrote RLS policies and SQL migrations for the database schema
 - Wrote unit tests and set up CI with GitHub Actions
+- Introduced Riverpod step by step and measured and improved startup time
 - Wrote a Supabase Edge Function in TypeScript
 - Prepared the privacy policy and terms of service for store submission
 
@@ -136,7 +163,10 @@ flowchart LR
 - [x] Private realtime channel and database schema / RLS policies managed as SQL migrations
 - [ ] App Store and Google Play release
 - [x] Unit tests for core logic and CI with GitHub Actions
-- [ ] More tests (sync logic, widget tests)
+- [x] Tests for sync conflict rules, providers and widgets
+- [x] App icon, native splash and faster startup
+- [ ] Split large screens and move the tier list to Riverpod
+- [ ] Integration tests
 - [ ] Automated release builds (CD)
 
 ---
