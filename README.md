@@ -158,21 +158,24 @@ flowchart LR
 
 ## Status and Next Steps
 
+**Done**
 - [x] Core features: tier ranking, search, details, reviews, watchlist, export, badges
 - [x] Social login and offline-first sync
 - [x] Private realtime channel and database schema / RLS policies managed as SQL migrations
-- [ ] App Store and Google Play release
 - [x] Unit tests for core logic and CI with GitHub Actions
 - [x] Tests for sync conflict rules, providers and widgets
 - [x] App icon, native splash and faster startup
+
+**Next (in order)**
 - [ ] Split large screens and move the tier list to Riverpod
 - [ ] Integration tests
 - [ ] Automated release builds (CD)
+- [ ] App Store and Google Play release
 
 ---
 
 ## Note
 
-The source code is kept private until release. I am happy to walk through the code on request.
+The source code is private until release. Access can be shared on request for hiring purposes.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
