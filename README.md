@@ -31,13 +31,19 @@ the Supabase backend and the legal and consent flows needed for store release.
 
 - **Tier ranking:** Place movies into S–F tiers and reorder them within each tier
 - **Movie search and discovery:** Trending, popular, now playing, upcoming and genre lists from the TMDB API,
-  with release dates matched to the user's country
+  with release dates matched to the user's country (detected automatically, or picked by the user)
+- **Search in any language:** Find a movie with a Korean or an English title, whatever the app language
+  (e.g. `기생충` in the English app, `Parasite` in the Korean app)
 - **Movie details:** Runtime, genres, director, top cast and official trailer
 - **Reviews and watchlist:** One-line reviews and a "want to watch" list
 - **Image export:** Tier lists, Top 3 and yearly recaps rendered as Instagram Story (9:16) or Feed (4:5) images,
   with automatic multi-slide splitting for large lists
-- **Badges:** Badges earned from viewing habits (genres, classics, long movies, S-tier picks and more)
-- **Social login:** Kakao, Google and Apple sign-in, with a guest mode before login
+- **Badges:** 48 badges earned from viewing habits (genres, classics, long movies, S-tier picks and more),
+  with levels, grades and progress, a badge inventory, up to 4 pinned badges on the profile
+  and a pop-up when a new badge is earned
+- **Korean and English:** The whole app, legal documents and iOS permission messages in both languages,
+  following the device language on first launch and switchable in settings
+- **Social login:** Kakao and Google sign-in (Apple in progress), with a guest mode before login
 - **Offline-first:** The app works offline and syncs when the connection returns
 
 ---
@@ -46,12 +52,13 @@ the Supabase backend and the legal and consent flows needed for store release.
 
 | Area | Technology |
 | --- | --- |
-| Framework | Flutter, Dart 3 |
+| Framework | Flutter 3.47 (pinned with FVM), Dart 3 |
 | State management | Riverpod (migrating screen by screen) |
 | Local database | Isar |
 | Backend | Supabase (Auth, PostgreSQL, Realtime, Edge Functions) |
 | Edge Functions | TypeScript (Deno) |
 | Networking | http, TMDB REST API |
+| Localization | flutter_localizations, gen-l10n (ARB files, Korean / English) |
 | Security | Row Level Security (RLS), private Realtime channels, envied (obfuscated environment variables) |
 | UI | flutter_screenutil, google_fonts, lottie, cached_network_image, flutter_svg |
 | Sharing | screenshot, share_plus, saver_gallery |
@@ -66,12 +73,13 @@ flowchart LR
     UI[Flutter UI] --> Local[(Isar local DB)]
     UI --> TMDB[TMDB API]
     Local <-->|incremental sync| Supabase[(Supabase PostgreSQL)]
-    UI <-->|OAuth| Auth[Supabase Auth<br/>Kakao · Google · Apple]
+    UI <-->|OAuth| Auth[Supabase Auth<br/>Kakao · Google]
     UI <--> Riverpod[Riverpod providers]
     Riverpod --> Local
     Riverpod --> TMDB
     Supabase --> Realtime[Realtime<br/>private force-logout channel]
     Supabase --> Cron[pg_cron<br/>scheduled cleanup]
+    UI --> Legal[GitHub Pages<br/>legal docs KO / EN]
 ```
 
 ---
@@ -102,10 +110,16 @@ flowchart LR
 - Saving to the gallery handles Android version differences in storage permissions.
 
 **4. Store-ready legal and consent flow**
-- Terms and privacy policy are loaded from Supabase first, then from a local cache,
-  then from bundled assets if the network is slow or offline.
-- New users must accept the terms after signing in. Accounts that never accepted them are removed
-  by a scheduled database job (pg_cron).
+- Terms and privacy policy are loaded from Supabase first (per language, with Korean as a fallback),
+  then from a local cache, then from bundled assets if the network is slow or offline.
+- The full documents are published in Korean and English on GitHub Pages, and the app opens the one
+  that matches the app language.
+- The terms sheet appears only once, for new accounts: after OAuth sign-in the server says whether the user
+  has already agreed, so returning users and new devices skip it.
+- If a new user declines, the account is deleted right away (profile and auth user) and the app signs out.
+  A scheduled database job (pg_cron) is kept as a safety net for accounts left half-way.
+- The privacy policy names the data processor (Supabase) and the storage region (Seoul), and states
+  how long backups are kept after deletion.
 
 **5. Database security with RLS**
 - Row Level Security is enabled on every table, and policies limit each user to their own rows (`auth.uid()`).
@@ -132,13 +146,38 @@ flowchart LR
   the splash waits up to 2s; after that the home screen shows a skeleton instead of a long splash.
 - Loading states use skeletons and fade-in posters instead of spinners, and the grid loads smaller (w342) posters.
 
-**8. Automated tests and CI**
-- 58 unit and widget tests: export page splitting, badge boundaries, nickname generation, tier ranking
-  (delete and undo), server data mapping, sync conflict rules, providers, splash timing and skeleton widgets.
+**8. Localization (Korean / English) and regional data**
+- About 520 strings across 77 files were moved into ARB files (gen-l10n), screen by screen,
+  with a test that checks both ARB files have the same keys and placeholders.
+- The app language follows the device on first launch and can be changed in settings; screens, TMDB data
+  and cached movie details switch to the new language without restarting.
+- Saved movie details remember which language and country they were fetched for, and are refreshed
+  when either changes.
+- The release-date country is detected from the network and time zone (or picked by the user), and
+  one tested rule picks the right regional release date and marks re-releases.
+- **Cross-language search:** the app detects whether the query is Korean or Latin text. When it differs from
+  the app language, it searches TMDB in both languages at the same time, keeps the order of the
+  query-language results and shows the app-language titles. The result filter also checks the original
+  title and the query-language title, so `기생충` finds *Parasite* in the English app and `Parasite`
+  finds *기생충* in the Korean app.
+
+**9. Badge system**
+- 48 badge kinds defined in one enum, with thresholds kept in a single rules file and tested at the boundaries.
+- Earned badges are stored permanently on the server (`earned_badges` jsonb), so a badge stays earned
+  even if the user later deletes the movies that unlocked it.
+- New badges are detected after each edit (with a silent first baseline so existing users are not flooded),
+  and shown in a centered pop-up that waits until the keyboard is closed.
+- Users can pin up to 4 badges on their profile (`text[]` column with a max-4 check) and reorder them.
+
+**10. Automated tests and CI**
+- About 200 unit and widget tests: export page splitting, badge rules, badge tracking and pinning,
+  nickname generation, tier ranking (delete and undo), server data mapping, sync conflict rules,
+  providers, regional release dates, cache refresh, ARB consistency, cross-language search merging,
+  splash timing and skeleton widgets.
 - GitHub Actions runs `flutter analyze` and `flutter test` on every push, with dummy environment values only.
 - Work is done on short-lived branches and merged into `main` through pull requests after the checks pass.
 
-**9. Secret management**
+**11. Secret management**
 - API keys (Supabase and TMDB) are kept out of the repository using environment variables with obfuscation (envied).
 
 ---
@@ -151,6 +190,9 @@ flowchart LR
 - Wrote RLS policies and SQL migrations for the database schema
 - Wrote unit tests and set up CI with GitHub Actions
 - Introduced Riverpod step by step and measured and improved startup time
+- Localized the whole app into Korean and English, including legal documents and cross-language search
+- Designed the badge system (rules, permanent history, inventory and pinned badges)
+- Upgraded Flutter 3.24 → 3.47 with FVM to support iOS 26 devices
 - Wrote a Supabase Edge Function in TypeScript
 - Prepared the privacy policy and terms of service for store submission
 
@@ -165,11 +207,18 @@ flowchart LR
 - [x] Unit tests for core logic and CI with GitHub Actions
 - [x] Tests for sync conflict rules, providers and widgets
 - [x] App icon, native splash and faster startup
+- [x] Regional release dates (auto-detected or user-picked country)
+- [x] Korean / English localization, app language setting and cross-language search
+- [x] Badge expansion: levels, inventory, pinned badges, earned pop-up and permanent history
+- [x] Legal documents in Korean and English, terms only for new accounts, immediate deletion on decline
+- [x] Flutter upgrade with FVM
 
 **Next (in order)**
+- [ ] Sign in with Apple (required on iOS when other social logins are offered)
+- [ ] Release setup: Android package name and release signing key, crash reporting (Crashlytics or Sentry),
+      store privacy labels
 - [ ] Split large screens and move the tier list to Riverpod
-- [ ] Integration tests
-- [ ] Automated release builds (CD)
+- [ ] Integration tests and automated release builds (CD)
 - [ ] App Store and Google Play release
 
 ---
