@@ -93,6 +93,9 @@ flowchart LR
 - Local edits that are not uploaded yet always win: an edit made while a sync is running is never overwritten
   by the upload result or by server data, and a sync requested during a sync runs again right after it.
   These conflict rules are pure functions covered by unit tests.
+- Failed syncs retry automatically with exponential backoff (2s → 4s → 8s → 16s → 32s, up to 5 tries, with jitter),
+  and each server request has a 15-second timeout so one stuck request cannot block later syncs.
+  Auth errors are not retried; they sign the user out as before.
 
 **2. Single active session across devices**
 - When a user signs in on a new device, the other device is signed out in real time
@@ -169,16 +172,49 @@ flowchart LR
   and shown in a centered pop-up that waits until the keyboard is closed.
 - Users can pin up to 4 badges on their profile (`text[]` column with a max-4 check) and reorder them.
 
-**10. Automated tests and CI**
-- About 200 unit and widget tests: export page splitting, badge rules, badge tracking and pinning,
-  nickname generation, tier ranking (delete and undo), server data mapping, sync conflict rules,
-  providers, regional release dates, cache refresh, ARB consistency, cross-language search merging,
-  splash timing and skeleton widgets.
+**10. From guest to signed-in account**
+- The app works fully before sign-in. When a guest signs in, sync is paused until their guest records are merged,
+  because the first sync used to upload guest edits first and overwrite the account's tier, rank and review.
+- Merge rules are a pure, tested function: account tier and rank win; an empty account review is filled from
+  the guest; guest-only movies go to the end of each tier (guest order kept); guest delete traces are dropped.
+- If the account is empty or nothing overlaps, records are merged automatically with a toast. Otherwise a sheet
+  shows the counts and the rules (details expandable) and asks "Add to account" or "Use account records only".
+  A pending flag survives app restarts, so the decision is never skipped.
+- Declining the terms during sign-up returns to guest mode and keeps the guest records.
+- Guests are asked to sign in before exporting an image (so their nickname appears); if they continue,
+  the image shows the app name instead.
+- Starting the app offline keeps the signed-in state: the terms check is skipped and retried on reconnect,
+  and the profile uses the last known result instead of showing "Guest".
+
+**11. Pre-release code review and fixes**
+- Reviewed the main flows (add → tier → reorder → review → delete → sync) against the code and the database
+  schema before release, and fixed what was found, each on its own branch with tests:
+  - **Sign-up blocker:** every new profile was inserted with the same placeholder nickname under a `UNIQUE`
+    constraint. If the app's nickname update failed (RLS hides other profiles, so the "is it taken?" check
+    always said no), the placeholder stayed and every later sign-up would fail. Fixed in the database
+    (insert `NULL`) and in the app (retry with a number suffix on unique violation, and repair on next launch).
+  - **Rank gaps and collisions** when changing a movie's tier, and **drag to the right** needing one extra slot.
+    Ranking rules now live in `TierRanking` with tests.
+  - **Review safety net:** the review is also saved when leaving the screen, only if it changed.
+  - **API key in logs:** network error messages included the full TMDB URL; the key is now masked as `api_key=***`.
+
+**12. Splitting the main screen**
+- The My Tier screen was split in three small steps with no behavior change (793 → 419 lines):
+  pure logic (filters, layout, undo snapshot) → `MyTierController` for data changes → UI widgets.
+- The controller saves through a small `MyTierStore` interface, so tests swap in a fake instead of the database.
+- In edit mode the bottom tab bar is replaced by the "Delete N" bar, so it never covers the tier list.
+
+**13. Automated tests and CI**
+- About 280 unit and widget tests: export page splitting, badge rules, badge tracking and pinning,
+  nickname generation, tier ranking (delete, undo, drag, tier changes), the My Tier controller with a fake store,
+  server data mapping, sync conflict rules, retry backoff, guest merge rules, providers, regional release dates,
+  cache refresh, ARB consistency, cross-language search merging, splash timing and widgets.
 - GitHub Actions runs `flutter analyze` and `flutter test` on every push, with dummy environment values only.
 - Work is done on short-lived branches and merged into `main` through pull requests after the checks pass.
 
-**11. Secret management**
+**14. Secret management**
 - API keys (Supabase and TMDB) are kept out of the repository using environment variables with obfuscation (envied).
+- Network error logs mask the TMDB key, and release builds disable debug logs.
 
 ---
 
@@ -193,6 +229,9 @@ flowchart LR
 - Localized the whole app into Korean and English, including legal documents and cross-language search
 - Designed the badge system (rules, permanent history, inventory and pinned badges)
 - Upgraded Flutter 3.24 → 3.47 with FVM to support iOS 26 devices
+- Designed the guest-to-account merge flow and its rules
+- Ran a pre-release code review and fixed the findings, including a database issue that could block all new sign-ups
+- Refactored the main screen into a tested controller and smaller widgets
 - Wrote a Supabase Edge Function in TypeScript
 - Prepared the privacy policy and terms of service for store submission
 
@@ -212,12 +251,16 @@ flowchart LR
 - [x] Badge expansion: levels, inventory, pinned badges, earned pop-up and permanent history
 - [x] Legal documents in Korean and English, terms only for new accounts, immediate deletion on decline
 - [x] Flutter upgrade with FVM
+- [x] Sync retries with exponential backoff and request timeouts
+- [x] Guest records merged into the account on sign-in; offline launch keeps the signed-in state
+- [x] Pre-release code review fixes (sign-up blocker, rank gaps, drag direction, review safety net, key masking)
+- [x] My Tier screen split into controller and widgets; app ID set to `app.movietier`
 
 **Next (in order)**
 - [ ] Sign in with Apple (required on iOS when other social logins are offered)
-- [ ] Release setup: Android package name and release signing key, crash reporting (Crashlytics or Sentry),
+- [ ] Release setup: Android release signing key, crash reporting (Crashlytics or Sentry),
       store privacy labels
-- [ ] Split large screens and move the tier list to Riverpod
+- [ ] Move the tier list to Riverpod and remove the remaining global lists
 - [ ] Integration tests and automated release builds (CD)
 - [ ] App Store and Google Play release
 
